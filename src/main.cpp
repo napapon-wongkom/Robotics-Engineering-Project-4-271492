@@ -15,10 +15,12 @@
 /// Define Value
 #define RXD2 16 //
 #define TXD2 17 //
+#define RXD1 18
+#define TXD1 19
 #define PWML_F 2
 #define PWML_B 15
-#define PWMR_F 18 // 4 -> 18
-#define PWMR_B 19 // 16 -> 19
+#define PWMR_F 32 // 18 32
+#define PWMR_B 33 // 19 33
 #define ENCODER_LEFT_A 14
 #define ENCODER_LEFT_B 12
 #define ENCODER_RIGHT_A 26
@@ -28,18 +30,22 @@
 #define BNO08X_INT 4 // 17 -> 4
 #define BNO08X_RST -1
 #define BNO08X_ADDR 0x4B
-#define SERVO 23
-#define HALL_SENSOR 5
-#define IR_SENSOR 34
-#define DOWN_STEP 13
-#define DOWN_DIR 25
-#define UP_STEP 32
-#define UP_DIR 33
 #define motorInterfaceType 1 
 /// ##############################################
 
+/// UART2 Variable ##########################
+int down_arm_cache = 0;
+int up_arm_cache = 0;
+int endeffector_cache = 0;
+/// ##############################################
+int arm_up_cmd = 0;
+int arm_down_cmd = 0;
+int arm_left_cmd = 0;
+int arm_right_cmd = 0;
+int arm_press_cmd = 0;
+int arm_unpress_cmd = 0;
+/// ##############################################
 
-Servo GripServo;
 hw_timer_t *timer1 = NULL;
 Adafruit_BNO08x bno085 = Adafruit_BNO08x();
 unsigned long lastTimeStamp = 0;
@@ -68,8 +74,8 @@ volatile bool timer_tick = false; // To tick ramping function
 volatile bool serial_handle = false;
 const double IMU_noise = 0.03;
 
-float cmd_vel_L = 0;
-float cmd_vel_R = 0;
+float cmd_vel_L = 0; // Left Velocity CMD from Pi
+float cmd_vel_R = 0; // Right Velocity CMD from Pi
 
 /// ##############################################
 /// Robot State
@@ -90,15 +96,6 @@ const float MOTOR2ENCODE_RATIO = 1; //70.0/40.0; // Gear ratio from moter to enc
 const float WHEEL_CIRCUMFERENCE = PI * wheel_diameter; // 2*PI*R
 /// ##############################################
 
-/// ##############################################
-/// Stepper Initailize
-AccelStepper down_stepper(motorInterfaceType, DOWN_STEP, DOWN_DIR);
-AccelStepper up_stepper(motorInterfaceType, UP_STEP, UP_DIR);
-int up_step_max_speed = 4000;
-int up_step_max_acc = up_step_max_speed * 2;
-int down_step_max_speed = 4000;
-int down_step_max_acc = down_step_max_speed * 2;
-/// ##############################################
 
 /// ##############################################
 /// Physical Variables
@@ -111,8 +108,8 @@ float velocity_mps_right = 0.0; // Reality right wheel velocity (m/s)
 
 /// ##############################################
 /// Differential Drive Variables
-const float max_speed = 0.5; //Max linear speed in m/s
-const float max_angular_speed = 30.0; //Max angular speed in deg/s
+const float max_speed = 0.3; //Max linear speed in m/s
+const float max_angular_speed = 45.0; //Max angular speed in deg/s
 /// ##############################################
 
 
@@ -163,13 +160,24 @@ IRAM_ATTR void checkPositon() {
 
 
 /// ############################################
-/// UART Setup
+/// Ticker Setup
 Ticker uartTimer;
 Ticker controlTimer;
 Ticker SerialTimer;
-const int ARRAY_SIZE = 2;
+Ticker uart2Timer;
+
+/// ############################################
+
+
+
+/// ############################################
+/// UART Setup
+const int ARRAY_SIZE = 8;
+const int ARM_ARRAY_SIZE = 3;
 float incomingData[ARRAY_SIZE];
+float arm_in_Data[ARM_ARRAY_SIZE];
 volatile float outgoingData[13] = {0};
+volatile float armData[6] = {0};
 /// ############################################
 
 
@@ -204,8 +212,8 @@ const float JOYSTICK_THRESHOLD = 0.02; // 2% change triggers new ramp
 
 /// ##############################################
 /// Command Variable
-float L_PWM_out = 0;
-float R_PWM_out = 0;
+float L_PWM_out = 0; // Left PWM out to motor
+float R_PWM_out = 0; // Right PWM out to motor
 /// ##############################################
 
 /// ##############################################
@@ -311,10 +319,16 @@ float rad2deg(float rad){
 }
 
 double velocity2RPM(double linear_vel){
+  /*
+    Function to convert linear velocity to RPM
+  */
   return (linear_vel / (2.0 * PI * WHEEL_RADIUS)) * 60.0 * GEAR_RATIO;
 }
 
 double RPM2velocity(double RPM){
+  /*
+    Function to convert RPM to linear velocity
+  */
   return ((2.0 * PI * WHEEL_RADIUS) * RPM) / (GEAR_RATIO * 60.0);
 }
 
@@ -368,114 +382,87 @@ void SerialTick() {
   serial_handle = true;
 }
 
+void Arm_control_manual() {
+  /*
+    Function to manual control arm.
+  */
+  if (ps5.Right() == 1) {
+    arm_right_cmd = 1;
+  } else {
+    arm_right_cmd = 0;
+  }
 
+  if (ps5.Left() == 1) {
+    arm_left_cmd = 1;
+  }else {
+    arm_left_cmd = 0;
+  }
 
-void control(int PWM_l, int PWM_r, int debug_mode){
+  if (ps5.Up() == 1) {
+    arm_up_cmd = 1;
+  }else {
+    arm_up_cmd = 0;
+  }
+
+  if (ps5.Down() == 1) {
+    arm_down_cmd = 1;
+  }else {
+    arm_down_cmd = 0;
+  }
+
+  if (ps5.Cross() == 1){
+    arm_press_cmd = 1;
+  } else{
+    arm_press_cmd = 0;
+  }
+
+  if (ps5.Circle() == 1) {
+    arm_unpress_cmd = 1;
+  } else {
+    arm_unpress_cmd = 0;
+  }
+}
+
+void control(int PWM_l, int PWM_r){
   /*
     Function to control motor PWM based on desired left and right PWM values.
   */
-  if ((PWM_l > 0) && (PWM_r > 0) && (PWM_l == PWM_r)){
+  if ((PWM_l > 0) && (PWM_r > 0) && (PWM_l == PWM_r)){ /// Moving Foward
     pwm_command(0,abs(PWM_l),abs(PWM_r),0);
-    if (debug_mode == 1){
-      Serial.print("Moving Foward | ");
-      Serial.print("Left : ");
-      Serial.print(PWM_l);
-      Serial.print(" | Right : ");
-      Serial.println(PWM_r);
-    }
     
-  }else if((PWM_l < 0) && (PWM_r < 0) && (PWM_l == PWM_r)){
+  }else if((PWM_l < 0) && (PWM_r < 0) && (PWM_l == PWM_r)){ /// Moving Backward
     pwm_command(abs(PWM_l),0,0,abs(PWM_r));
-    if (debug_mode == 1){
-      Serial.print("Moving Backward | ");
-      Serial.print("Left : ");
-      Serial.print(PWM_l);
-      Serial.print(" | Right : ");
-      Serial.println(PWM_r);
-    }
     
-  }else if((PWM_l < 0) && (PWM_r > 0) && (abs(PWM_l) == abs(PWM_r))){
+  }else if((PWM_l < 0) && (PWM_r > 0) && (abs(PWM_l) == abs(PWM_r))){ /// Rotating Counter Clockwise
     pwm_command(abs(PWM_l),0,abs(PWM_r),0);
-    if (debug_mode == 1){
-      Serial.print("Rotating Counter Clockwise | ");
-      Serial.print("Left : ");
-      Serial.print(PWM_l);
-      Serial.print(" | Right : ");
-      Serial.println(PWM_r);
-    }
     
-  }else if((PWM_l > 0) && (PWM_r < 0) && (abs(PWM_l) == abs(PWM_r))){
+  }else if((PWM_l > 0) && (PWM_r < 0) && (abs(PWM_l) == abs(PWM_r))){ /// Rotating Clockwise
     pwm_command(0,abs(PWM_l),0,abs(PWM_r));
-    if (debug_mode == 1){
-      Serial.print("Rotating Clockwise | ");
-      Serial.print("Left : ");
-      Serial.print(PWM_l);
-      Serial.print(" | Right : ");
-      Serial.println(PWM_r);
-    }
     
-  }else if((PWM_l > 0) && (PWM_r > 0) && (PWM_l < PWM_r)){
+  }else if((PWM_l > 0) && (PWM_r > 0) && (PWM_l < PWM_r)){ /// Turning Left Foward
     pwm_command(0,abs(PWM_l),abs(PWM_r),0);
-    if (debug_mode == 1){
-      Serial.print("Turning Left Foward | ");
-      Serial.print("Left : ");
-      Serial.print(PWM_l);
-      Serial.print(" | Right : ");
-      Serial.println(PWM_r);
-    }
     
-  }else if((PWM_l > 0) && (PWM_r > 0) && (PWM_l > PWM_r)){
+  }else if((PWM_l > 0) && (PWM_r > 0) && (PWM_l > PWM_r)){ /// Turning Right Foward
     pwm_command(0,abs(PWM_l),abs(PWM_r),0);
-    if (debug_mode == 1){
-      Serial.print("Turning Right Foward | ");
-      Serial.print("Left : ");
-      Serial.print(PWM_l);
-      Serial.print(" | Right : ");
-      Serial.println(PWM_r);
-    }
     
-  }else if((PWM_l < 0) && (PWM_r < 0) && (abs(PWM_l) < abs(PWM_r))){
+  }else if((PWM_l < 0) && (PWM_r < 0) && (abs(PWM_l) < abs(PWM_r))){ /// Turning Left Backward
     pwm_command(abs(PWM_l),0,0,abs(PWM_r));
-    if (debug_mode == 1){
-      Serial.print("Turning Left Backward | ");
-      Serial.print("Left : ");
-      Serial.print(PWM_l);
-      Serial.print(" | Right : ");
-      Serial.println(PWM_r);
-    }
     
-  }else if((PWM_l < 0) && (PWM_r < 0) && (abs(PWM_l) > abs(PWM_r))){
+  }else if((PWM_l < 0) && (PWM_r < 0) && (abs(PWM_l) > abs(PWM_r))){ /// Turning Right Backward
     pwm_command(abs(PWM_l),0,0,abs(PWM_r));
-    if (debug_mode == 1){
-      Serial.print("Turning Right Backward | ");
-      Serial.print("Left : ");
-      Serial.print(PWM_l);
-      Serial.print(" | Right : ");
-      Serial.println(PWM_r);
-    }
     
-  }else if((PWM_l == 0) && (PWM_r == 0)){
+  }else if((PWM_l == 0) && (PWM_r == 0)){ /// Stop
     pwm_command(0,0,0,0);
-    if (debug_mode == 1){
-      Serial.print("Stoping | ");
-      Serial.print("Left : ");
-      Serial.print(PWM_l);
-      Serial.print(" | Right : ");
-      Serial.println(PWM_r);
-    }
     
   }else{
     pwm_command(0,0,0,0);
-    if (debug_mode == 1){
-      Serial.println("System Error!!!");
-    }
     
   }
 }
 
 void encoder_calculate() {
   /*
-    Function to calculate value from encoder to use in PID
+    Function to calculate value from encoder to use in PID.
   */
   unsigned long currentMillis = millis();
   
@@ -540,17 +527,45 @@ void IMU_Quaternion(){
   }
 }
 
-void IMU_Angular(){
-  sh2_SensorValue_t Angular_Value;
-  if (bno085.getSensorEvent(&Angular_Value)){
-    if (Angular_Value.sensorId == SH2_GYROSCOPE_CALIBRATED) {
-      angular_vel_z = Angular_Value.un.gyroscope.z;
-    }
+void Arm_Auto_Cmd() {
+  if (up_arm_cache == 1) {
+    arm_up_cmd = 1;
+    arm_down_cmd = 0;
+  }else if (up_arm_cache == -1){
+    arm_up_cmd = 0;
+    arm_down_cmd = 1;
+  }else if (up_arm_cache == 0)
+  {
+    arm_up_cmd = 0;
+    arm_down_cmd = 0;
+  }
+
+  if (down_arm_cache == 1) {
+    arm_right_cmd = 1;
+    arm_left_cmd = 0;
+  }else if (down_arm_cache == -1){
+    arm_right_cmd = 0;
+    arm_left_cmd = 1;
+  }else if (down_arm_cache == 0){
+    arm_right_cmd = 0;
+    arm_left_cmd = 0;
+  }
+
+  if (endeffector_cache == 1) {
+    arm_press_cmd = 1;
+    arm_unpress_cmd = 0;
+  } else if (endeffector_cache == 0) {
+    arm_press_cmd = 0;
+    arm_unpress_cmd = 1;
+  } else if (endeffector_cache == -1){
+    arm_press_cmd = 0;
+    arm_unpress_cmd = -1;
   }
 }
-
-
 void UART_bridge(){
+  /*
+    Function to send/receive data from Raspberry Pi 5
+  */
   outgoingData[0] = (float)millis();
   outgoingData[1] = currentPos_left;
   outgoingData[2] = currentPos_right;
@@ -572,7 +587,7 @@ void UART_bridge(){
 
 
 
-  while (Serial2.available() > 0 && Serial2.peek() != 0xAA){
+  while (Serial2.available() > 0 && Serial2.peek() != 0xAA) {
       Serial2.read();
     }
 
@@ -583,12 +598,43 @@ void UART_bridge(){
       Serial2.readBytes((char*)incomingData, sizeof(incomingData));
       cmd_vel_L = incomingData[0];
       cmd_vel_R = incomingData[1];
+      down_arm_cache = incomingData[2];
+      up_arm_cache = incomingData[3];
+      endeffector_cache = incomingData[4];
+    }
+  }
+}
+
+void UART2_bridge() {
+  armData[0] = arm_up_cmd;
+  armData[1] = arm_down_cmd;
+  armData[2] = arm_left_cmd;
+  armData[3] = arm_right_cmd;
+  armData[4] = arm_press_cmd;
+  armData[5] = arm_unpress_cmd;
+
+  uint8_t ESPheader = 0x55;
+  Serial1.write(ESPheader);
+
+  Serial1.write((uint8_t*)armData, sizeof(armData));
+
+  while (Serial1.available() > 0 && Serial1.peek() != 0x55) {
+    Serial1.read();
+  }
+
+  if (Serial1.available() >= (1 + ARM_ARRAY_SIZE * sizeof(float))) {
+    uint8_t ESPheader = Serial1.read();
+
+    if (ESPheader == 0x55) {
+      Serial1.readBytes((char*)arm_in_Data, sizeof(arm_in_Data));
+      up_stepper_pos = arm_in_Data[0];
+      down_stepper_pos = arm_in_Data[1];
+      Home_status = arm_in_Data[2];
     }
   }
 }
 
 void encoder_debug(){
-
   Serial.print("Output PWM : ");
   Serial.print(PWM_left);
   Serial.print(" | ");
@@ -653,6 +699,9 @@ void PID_debug(){
 }
 
 void PS5receiver(){
+  /*
+    Function to receive signal fron joystick
+  */
   analog_ly = ps5.LStickY();
   analog_rx = ps5.RStickX();
   analog_right = deadzone(analog_rx);
@@ -663,6 +712,9 @@ void PS5receiver(){
 }
 
 void ControlMode(){
+  /*
+    Function to change control mode of robot.
+  */
   int triangle = ps5.Triangle();
   int square = ps5.Square();
   if ((triangle == 1)){
@@ -670,89 +722,6 @@ void ControlMode(){
   }else if (square == 1){
     manual_mode = 0;
   }
-}
-
-void Set_Home(){
-  if (Home_pose == false){
-    hall_sensor = digitalRead(HALL_SENSOR);
-    ir_sensor = digitalRead(IR_SENSOR);
-
-    if (hall_sensor != 0){
-      up_stepper.setSpeed(up_step_max_speed);
-    }else if (ir_sensor != 1){
-      up_stepper.setCurrentPosition(0);
-      up_stepper.setSpeed(0);
-      down_stepper.setSpeed(-down_step_max_speed);
-    }else{
-      down_stepper.setSpeed(0);
-      down_stepper.setCurrentPosition(0);
-      Home_pose = true;
-    }
-  }
-}
-
-void manual_stepper_control(){
-  up_btn = ps5.Up();
-  down_btn = ps5.Down();
-  left_btn = ps5.Left();
-  rigth_btn = ps5.Right();
-  cross_btn = ps5.Cross();
-  circle_btn = ps5.Circle();
-
-  
-  hall_sensor = digitalRead(HALL_SENSOR);
-  ir_sensor = digitalRead(IR_SENSOR);
-
-  /// UP STEPPER #######################################
-  if (hall_sensor == 1){
-    if (up_btn == 1){
-      up_stepper.setSpeed(-up_step_max_speed);
-      if( up_stepper_pos < -54000.0){
-        up_stepper.setSpeed(up_step_max_speed);
-      }
-    }else if (down_btn == 1) {
-      up_stepper.setSpeed(up_step_max_speed);
-    } else{
-      up_stepper.setSpeed(0);
-    }
-  }else if (hall_sensor == 0){
-    if (up_stepper_pos != 0){
-      up_stepper.setCurrentPosition(0);
-    }
-    up_stepper.setSpeed(-up_step_max_speed);
-  }
-  
-
-  /// DOWN STEPPER #######################################
-  if (ir_sensor == 0){
-    if (rigth_btn == 1){
-      down_stepper.setSpeed(down_step_max_speed);
-      if (down_stepper_pos >= 26000.0){
-        down_stepper.setSpeed(-down_step_max_speed);
-      }
-    } else if (left_btn == 1) {
-      down_stepper.setSpeed(-down_step_max_speed);
-    } else {
-      down_stepper.setSpeed(0);
-    }
-  }else if (ir_sensor == 1){
-    if (down_stepper_pos != 0){
-      down_stepper.setCurrentPosition(0);
-    }
-    down_stepper.setSpeed(down_step_max_speed);
-  }
-
-  
-  
-
-  if (cross_btn == 1){
-    GripServo.write(80);
-  }
-
-  if (circle_btn == 1){
-    GripServo.write(10);
-  }
-  
 }
 
 void updateControl(){
@@ -782,45 +751,52 @@ void updateControl(){
   encoder_calculate();
 
   bool isMoving = (abs(targetWheelL) > 0.01 || abs(targetWheelR) > 0.01);
-  
-  if (rotating == false){
-    if (ControlPID.GetMode() == MANUAL){
-      PIDoutput = 0;
-      ControlPID.SetMode(AUTOMATIC);
-      straightStartTime = millis(); // Mark the moment we started going straight
-    }
 
-    PIDsetpoint = 0;
-    PIDinput =  velocity_mps_right - velocity_mps_left;
+  if (manual_mode == 1) {
+    if (rotating == false){
+      if (ControlPID.GetMode() == MANUAL){
+        PIDoutput = 0;
+        ControlPID.SetMode(AUTOMATIC);
+        straightStartTime = millis(); // Mark the moment we started going straight
+      }
+
+      PIDsetpoint = 0;
+      PIDinput =  velocity_mps_right - velocity_mps_left;
 
 
-    if (isMoving){
-      ControlPID.Compute();
+      if (isMoving){
+        ControlPID.Compute();
 
-      /// PID Fade-in logic
-      float timeSinceStraight = millis() - straightStartTime;
-      float pidScalar = timeSinceStraight / FADE_DURATION;
+        /// PID Fade-in logic
+        float timeSinceStraight = millis() - straightStartTime;
+        float pidScalar = timeSinceStraight / FADE_DURATION;
 
-      if (pidScalar > 1.0) pidScalar = 1.0;
-      if (pidScalar < 0) pidScalar = 0;
+        if (pidScalar > 1.0) pidScalar = 1.0;
+        if (pidScalar < 0) pidScalar = 0;
 
-      L_PWM_out = PWM_left - (PIDoutput * pidScalar);
-      R_PWM_out = PWM_right + (PIDoutput * pidScalar);
-    } else{
+        L_PWM_out = PWM_left - (PIDoutput * pidScalar);
+        R_PWM_out = PWM_right + (PIDoutput * pidScalar);
+      } else{
+        PIDoutput = 0;
+        L_PWM_out = PWM_left;
+        R_PWM_out = PWM_right;
+      }    
+
+    } else if (rotating == true){
+      ControlPID.SetMode(MANUAL);
       PIDoutput = 0;
       L_PWM_out = PWM_left;
       R_PWM_out = PWM_right;
-    }    
-
-  } else if (rotating == true){
-    ControlPID.SetMode(MANUAL);
-    PIDoutput = 0;
+    }
+  }else {
     L_PWM_out = PWM_left;
     R_PWM_out = PWM_right;
   }
+  
+  
 
   
-  control((int)round(L_PWM_out),(int)round(R_PWM_out), 0);
+  control((int)round(L_PWM_out),(int)round(R_PWM_out));
   // control((int)round(PWM_left),(int)round(PWM_right), 0); // Main control function.
 }
 
@@ -832,6 +808,7 @@ void setup()
 {
   Serial.begin(115200); /// Set Serial Baud rate.
   Serial2.begin(115200, SERIAL_8N1, RXD2, TXD2); /// UART Setup
+  Serial1.begin(115200, SERIAL_8N1, RXD1, TXD1); /// ESP2ESP UART Setup
 
   /// ##################################
   /// Pin Setup
@@ -840,12 +817,7 @@ void setup()
   pinMode(PWMR_F,OUTPUT);
   pinMode(PWMR_B,OUTPUT);
 
-  pinMode(HALL_SENSOR, INPUT_PULLUP);
-  pinMode(IR_SENSOR,INPUT);
   /// ##################################
-
-  GripServo.attach(SERVO);
-  GripServo.write(90);
 
 
   /// ##################################
@@ -868,15 +840,6 @@ void setup()
     delay(300);
   }
   Serial.println("Ready.");
-  /// ##################################
-
-  /// ##################################
-  /// Stepper setup
-  /// 200 step  = 1 rev
-  up_stepper.setMaxSpeed(up_step_max_speed);
-  up_stepper.setAcceleration(up_step_max_acc);
-  down_stepper.setMaxSpeed(down_step_max_speed);
-  down_stepper.setAcceleration(down_step_max_acc);
   /// ##################################
 
 
@@ -912,8 +875,9 @@ void setup()
   /// ##################################
   /// Ticker Initialize
   uartTimer.attach(0.01, UART_bridge);
+  uart2Timer.attach(0.01, UART2_bridge);
   controlTimer.attach(0.02, updateControl);
-  SerialTimer.attach(0.01, SerialTick);
+  SerialTimer.attach(0.05, SerialTick);
 }
 
 
@@ -925,8 +889,6 @@ void loop()
   /// Read PS5 Controller Joystick values and calculate desired velocities.
   PS5receiver();
 
-  /// ################################################
-  /// UART Zone
   if (serial_handle){
     serial_handle = false;
     // Serial.print(cmd_vel_L);
@@ -935,26 +897,24 @@ void loop()
     // Serial.print(" | ");
     // Serial.println(cmd_vel_L - cmd_vel_R);
     
-    
-    Serial.print(up_stepper_pos);
-    Serial.print(" | ");
-    Serial.println(down_stepper_pos);
-    
   }
 
   if (timer_tick){
     timer_tick = false;
-    up_stepper_pos = up_stepper.currentPosition();
-    down_stepper_pos = down_stepper.currentPosition();
-    //encoder_debug();
-    // IMU_Angular();
-    IMU_Quaternion();
-    Set_Home();
-    if (Home_pose == true){
-      Home_status = 1;
-      manual_stepper_control();
-    }
+
     ControlMode();
+
+
+    if (manual_mode == 1) {
+      Arm_control_manual();
+    } else if (manual_mode == 0) {
+      Arm_Auto_Cmd();
+    }
+    
+    IMU_Quaternion();
+    
+    //encoder_debug();
+    
     // up_stepper.run();
     // down_stepper.run();
     // PID_debug();
@@ -964,8 +924,6 @@ void loop()
     // Serial.print(" ");
     // Serial.println(velocity_mps_left - velocity_mps_right);
   }
-
-  
   
   /// ################################################
   
@@ -991,11 +949,6 @@ void loop()
   if (linear_velocity < 0){
     angular_velocity = -angular_velocity;
   }
-
-  up_stepper.runSpeed();
-  down_stepper.runSpeed();
-  // up_stepper.run();
-  // down_stepper.run();
 
   /// Use differential drive equations to calculate velocities and convert to PWM values.
   if (manual_mode == 1){
