@@ -1,0 +1,29 @@
+# twist_mux.yaml
+twist_mux:
+  ros__parameters:
+    use_stamped: false
+    diagnostic_period: 1.0
+
+    locks:
+      pause:
+        topic: "pause_navigation"
+        timeout: 0.0
+        priority: 0
+
+    topics:
+      emergency:
+        topic:  "cmd_vel_emergency"
+        timeout: 0.2
+        priority: 255
+
+      navigation_tune:
+        topic:  "cmd_vel_command"
+        timeout: 0.5
+        priority: 100
+
+      navigation:
+        topic: "cmd_vel_nav"
+        timeout: 0.5
+        priority: 10
+
+    publisher_smart_stop: true
