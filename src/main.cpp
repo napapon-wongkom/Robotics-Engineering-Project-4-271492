@@ -59,9 +59,10 @@ float down_stepper_pos = 0;
 
 /// ##############################################
 /// Arm Initialize
-int up_step_max_speed = 4000;
+int arm_home_speed = 4000;
+int up_step_max_speed = 2000;
 int up_step_max_acc = up_step_max_speed * 2;
-int down_step_max_speed = 4000;
+int down_step_max_speed = 2000;
 int down_step_max_acc = down_step_max_speed * 2;
 float timer1_interval = 1000000 / up_step_max_speed; // 1 second / max speed = time for one step in microseconds
 /// ##############################################
@@ -135,14 +136,14 @@ void Set_Home(){
     ir_sensor = digitalRead(IR_SENSOR);
     EndEffector.write(10);
     if (hall_sensor != 0){
-      up_stepper.setSpeed(up_step_max_speed);
+      up_stepper.setSpeed(arm_home_speed);
     }else {
       up_stepper.setCurrentPosition(0);
       up_stepper.setSpeed(0);
     }
     
     if (ir_sensor != 1){
-      down_stepper.setSpeed(-down_step_max_speed);
+      down_stepper.setSpeed(-arm_home_speed);
     }else{
       down_stepper.setSpeed(0);
       down_stepper.setCurrentPosition(0);
@@ -209,7 +210,7 @@ void stepper_control(){
   if (arm_press_cmd == 1){
     EndEffector.write(80);
   }else if (arm_unpress_cmd == 1) {
-    EndEffector.write(20);
+    EndEffector.write(10);
   }
   
 }
@@ -228,13 +229,13 @@ void setup() {
   /// ##################################
 
   uartTimer.attach(0.01, UART_Handle);
-  // SerialTimer.attach(0.01, String_Handle);
+  SerialTimer.attach(0.01, String_Handle);
   
   
   
-  up_stepper.setMaxSpeed(up_step_max_speed);
+  up_stepper.setMaxSpeed(arm_home_speed);
   up_stepper.setAcceleration(up_step_max_acc);
-  down_stepper.setMaxSpeed(down_step_max_speed);
+  down_stepper.setMaxSpeed(arm_home_speed);
   down_stepper.setAcceleration(down_step_max_acc);
 
 
@@ -257,17 +258,45 @@ void loop() {
   if (Timer_Flag == true){
     Timer_Flag = false;
 
-    if (Home_pose == false){
-      Set_Home();
-    }else if (Home_pose == true){ 
-      stepper_control();
-      Home_status = 1;
+    switch (currentState) {
+      case IDLE:
+        if (Home_pose == false) {
+          currentState = HOME;
+        }
+        break;
+
+      case HOME:
+        Set_Home();
+
+        if (Home_pose == true) {
+          Home_status = 1;
+          currentState = MOVING;
+        }
+        break;
+
+      case MOVING:
+        stepper_control();
+
+        if (arm_unpress_cmd == -1) {
+          Home_pose = false;
+          Home_status = 0;
+          currentState = HOME;
+        }
+        break;
+
     }
 
-    if (arm_unpress_cmd == -1) {
-      Home_pose = false;
-      Home_status = 0;
-    }
+    // if (Home_pose == false){
+    //   Set_Home();
+    // }else if (Home_pose == true){ 
+    //   stepper_control();
+    //   Home_status = 1;
+    // }
+
+    // if (arm_unpress_cmd == -1) {
+    //   Home_pose = false;
+    //   Home_status = 0;
+    // }
     // Serial.print((int)arm_up_cmd);
     // Serial.print(" | ");
     // Serial.print(arm_down_cmd);
